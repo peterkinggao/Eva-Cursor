@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<title>Eva 生活空间 · 极氪 AI 桌面 3D V6.1.21 Web</title>
+<title>Eva 生活空间 · 极氪 AI 桌面 3D V6.1.22 Web</title>
 <style id="eva-css">
 :root {
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Segoe UI", "HarmonyOS Sans SC", sans-serif;
@@ -1226,7 +1226,7 @@ const opt=new URLSearchParams(location.search);
 const lite=opt.get('lite')==='1';
 const compact=lite||matchMedia('(pointer: coarse)').matches||navigator.deviceMemory<=4;
 document.documentElement.classList.toggle('lowComposite',compact||devicePixelRatio>1.8);
-const budget=window.EvaWeb={compact,lite,version:'6.1.21',background:document.hidden,hub:false,
+const budget=window.EvaWeb={compact,lite,version:'6.1.22',background:document.hidden,hub:false,
   lastPose:0,frame:0,errors:0,contextLosses:0,limit:60};
 let disabled=lite,posePending=false;
 const conf={
@@ -2269,32 +2269,66 @@ function drawSwipe(c,P,t){
 
 // A touch pointer leaves the field on release. Keep its destination independently.
 let tapRun=null;
+// Translation can advance on the compositor while Unity draws the eyes, shell
+// and hands. The input hit test and the pose use the same quadratic curve.
+let runLayer=null;
+function clearRunLayer(){
+ if(!runLayer)return;
+ // Commit the current position before removing the compositor animation.
+ actor._evaX=A.x-side/2;actor._evaY=A.y-side/2;
+ actor.style.transform='translate3d('+actor._evaX+'px,'+actor._evaY+'px,0)';
+ runLayer.cancel();runLayer=null
+}
+function runPosition(r,u){
+ const f=1-(1-u)**2;
+ A.x=mix(r.x,r.goal.x,f);A.y=mix(r.y,r.goal.y,f)
+}
+function syncRun(){
+ const r=tapRun;
+ if(!r||!runLayer)return;
+ const elapsed=runLayer.currentTime;
+ if(elapsed!=null)runPosition(r,clamp(elapsed/(r.duration*1000),0,1))
+}
+function startRunLayer(r){
+ clearRunLayer();
+ if(!actor.animate||!document.timeline||document.timeline.currentTime==null||document.hidden)return;
+ const at=p=>'translate3d('+(p.x-side/2)+'px,'+(p.y-side/2)+'px,0)';
+ try{
+   runLayer=actor.animate([{transform:at(r)},{transform:at(r.goal)}],
+     {duration:r.duration*1000,fill:'both',easing:'cubic-bezier(.333333,.666667,.666667,1)'});
+   runLayer.startTime=document.timeline.currentTime
+ }catch{clearRunLayer()}
+}
 function runToTap(p){
  const goal={x:clamp(p.x,185,2375),y:clamp(p.y,195,1003)};
+ syncRun();
  const prior=tapRun;
  if(prior&&dist(goal,prior.goal)<24)return;
  const changes=prior&&dist(A,prior.goal)>12 ? prior.changes+1 : 0;
  pointer.seen=false;returningHome=false;A.vx=A.vy=0;
  gazeUntil=-1;tapCount=0;
  if(changes>=5){
-   tapRun=null;poseLast=null;act('spin',false,true);
+   clearRunLayer();tapRun=null;poseLast=null;act('spin',false,true);
    if(action)action.tapDizzy=true;
    return
  }
  tapRun={goal,changes,x:A.x,y:A.y,born:clock,duration:clamp(dist(A,goal)/1950,.26,1.12)};
+ startRunLayer(tapRun);
  sceneEvent('action',{id:'walk'})
 }
 function tapRunFrame(){
- const r=tapRun,u=clamp((clock-r.born)/r.duration,0,1);
- const f=1-(1-u)**2,dx=r.goal.x-r.x,dy=r.goal.y-r.y;
- A.x=r.x+dx*f;A.y=r.y+dy*f;
+ const r=tapRun;
+ const elapsed=runLayer?.currentTime;
+ const seconds=elapsed==null?clock-r.born:elapsed*.001;
+ const u=clamp(seconds/r.duration,0,1),dx=r.goal.x-r.x,dy=r.goal.y-r.y;
+ runPosition(r,u);
  A.gx=A.gy=A.vx=A.vy=0;
  if(u>=1){
    A.x=r.goal.x;A.y=r.goal.y;tapRun=null;lastUse=clock;
    activeMotion='idle';poseLast=null;
    return [pose('idle',clock/3.85%1),clock/3.85%1]
  }
- const t=(clock-r.born)/.38%1,k=smooth(u*7)*smooth((1-u)*4);
+ const t=seconds/.38%1,k=smooth(u*7)*smooth((1-u)*4);
  const p=pose('run',t,clamp(dx/380,-1,1)*k,clamp(dy/390,-1,1)*k);
  p.tilt*=k;p.y*=k;
  for(const h of p.hands)h[2]*=k;
@@ -2379,6 +2413,7 @@ function jellyFrame(dt){
  return [p,0]
 }
 function pressAt(e){
+ syncRun();
  if(jelly){e.preventDefault();return}
  if(action?.tapDizzy)return;
  if(lifeController.beforePress(e))return;
@@ -4147,7 +4182,7 @@ function setMode(next,write=true){
   for(const c of $('strip').querySelectorAll('canvas'))c.width=1;
   $('strip').replaceChildren();filmButtons=[];sampleAt=[]
  }
- if(mode!==next){tapRun=null;cancelJelly();endSkinFade()}
+ if(mode!==next){tapRun=null;clearRunLayer();cancelJelly();endSkinFade()}
  if(next!=='play')window.Eva3D.reset();
  if(mode==='play'&&next==='home')returningHome=true;
  stopSwipe();
@@ -6984,7 +7019,7 @@ const evaHub=(()=>{
    if(on){
      if(mode!=='home'||editing)setMode('home');
      showPortraits(false);introOff();
-     pauseDesktop();endSkinFade();if(fx?.info.effect==='kitten')settlePlanets();showSound();
+     pauseDesktop();clearRunLayer();endSkinFade();if(fx?.info.effect==='kitten')settlePlanets();showSound();
      for(const el of hub.parentElement.children){
        if(el===hub||el===toggle||el.matches('.dock,#dockFull,#soundZone')||el.inert)continue;
        el.inert=true;suspended.push(el)
@@ -7159,6 +7194,7 @@ function loop(ms){
  if(document.hidden)return;
  try{
    if(evaHubOpen){lastFrame=ms;return}
+   if(runLayer&&!tapRun)clearRunLayer();
    if(!spellcraft.active&&drag)spellcraft.check(drag);
    const gap=ms-lastFrame;
    if(gap<=0)return;
@@ -7197,7 +7233,8 @@ let lastTile=-1;
 const side=1016;
 function placeLayer(el,g,point,n){
  const x=point.x-n/2,y=point.y-n/2,k=el.width/n;
- if(el._evaX!==x||el._evaY!==y){
+ if(el===actor&&runLayer&&(!tapRun||mode!=='home'||editing||spellcraft.active))clearRunLayer();
+ if(!(el===actor&&runLayer)&&(el._evaX!==x||el._evaY!==y)){
    el.style.transform='translate3d('+x+'px,'+y+'px,0)';el._evaX=x;el._evaY=y
  }
  g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,el.width,el.height);
@@ -7219,11 +7256,13 @@ function resumeDesktop(){
  if(!loaded)return;
  cancelAnimationFrame(frameHandle);
  if(document.hidden||evaHubOpen)return;
+ if(runLayer&&tapRun&&runLayer.playState==='paused')runLayer.play();
  lastFrame=performance.now();spellcraft.resume();resolution();frameHandle=requestAnimationFrame(loop)
 }
 function pauseDesktop(){
  cancelAnimationFrame(frameHandle);if(!loaded)return;
  if(drag?.ball)landAt(drag.ball);
+ if(runLayer&&tapRun){syncRun();runLayer.pause()}
  drag=null;pointer.seen=false;pointers.clear();cancelJelly();skyDrag=null;
  catMovie.suspend()
 }
@@ -7233,7 +7272,7 @@ document.addEventListener('visibilitychange',()=>document.hidden?pauseDesktop():
 let readyResolve;
 const ready=new Promise(res=>readyResolve=res);
 window.EvaStudio=Object.freeze({
- version:'6.1.21',life:lifeController,
+ version:'6.1.22',life:lifeController,
  ready,events,download,play:(id,opts={})=>{if(!Object.hasOwn(clips,id))throw Error('Unknown clip '+id);if(mode==='sheet')selectClip(id);else act(id,opts.loop??(id==='sleep'),!!opts.silent)},
  stop:()=>{tapRun=null;if(spellcraft.active)spellcraft.finish();if(mode==='sheet'){togglePlayer(false);return}cancel();pointer.seen=false;settlePlanets()},reset:()=>{lifeController.interrupt();reset();lastUse=clock-4.9},setBackground,setHome,setClock,setOrb,setFollow,changeSkin,
  setMode,setPeriod:selectLight,clips:()=>Object.entries(clips).map(([id,[name,duration,frames]])=>({id,name,duration,frames})),
