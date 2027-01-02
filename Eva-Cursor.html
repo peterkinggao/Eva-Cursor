@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<title>Eva 生活空间 · 极氪 AI 桌面 3D V6.1.19 Web</title>
+<title>Eva 生活空间 · 极氪 AI 桌面 3D V6.1.20 Web</title>
 <style id="eva-css">
 :root {
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Segoe UI", "HarmonyOS Sans SC", sans-serif;
@@ -703,8 +703,14 @@ body.evaOpen #evaHub{visibility:visible;opacity:1;pointer-events:auto;transition
 #evaHub img{display:block;pointer-events:none;-webkit-user-drag:none}
 #evaHub button{padding:0;cursor:pointer}
 #evaHub .hubRoom{position:absolute;inset:0;width:100%;height:100%}
-#hubContent{position:absolute;inset:0;opacity:0;transition:opacity .22s}
-.evaOpen #hubContent{opacity:1;transition:opacity .32s .13s}
+#hubContent{position:absolute;inset:0}
+#evaHub{background:#e5d9cf;transition:opacity .24s ease,visibility 0s .24s}
+body.evaOpen #evaHub{transition-delay:0s}
+body.evaSwap .hero__time:before{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+html.lowComposite #evaHub{transition:none}
+html.lowComposite .evaOpen .hubCards button{animation:hubEntry .23s ease-out}
+@keyframes hubEntry{from{opacity:.4;transform:translateY(12px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){html.lowComposite .evaOpen .hubCards button{animation:none}}
 #hubBadge{position:absolute;top:29px;left:1257px;width:46px;height:46px;object-fit:contain}
 #hubDialog,#hubBlessing{
   background:linear-gradient(135deg,#26334be8 0%,#171e32e8 90%);
@@ -1219,7 +1225,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 const opt=new URLSearchParams(location.search);
 const lite=opt.get('lite')==='1'||(document.wasDiscarded===true&&!opt.has('lite'));
 const compact=lite||matchMedia('(pointer: coarse)').matches||navigator.deviceMemory<=4;
-const budget=window.EvaWeb={compact,lite,version:'6.1.19',background:document.hidden,hub:false,
+document.documentElement.classList.toggle('lowComposite',compact||devicePixelRatio>1.8);
+const budget=window.EvaWeb={compact,lite,version:'6.1.20',background:document.hidden,hub:false,
   lastPose:0,frame:0,errors:0,contextLosses:0,limit:compact?30:60};
 let disabled=lite,lastGPU=-1000;
 const conf={
@@ -1465,6 +1472,8 @@ const conf={
    return
  }
  if(!context){fail('WebGL2 unavailable');return}
+ function bootUnity(){
+ if(disabled)return;
  info('正在载入 3D Eva');
  try{
    createUnityInstance(surface,conf,p=>info('3D Eva　'+Math.round(100*p)+'%')).then(obj=>{
@@ -1472,6 +1481,9 @@ const conf={
      player.SendMessage('Eva Living Space','DesktopPose','0,0,1000,1000,0,0,1000,1000,0,0,0,0,0,0,0,0,0,0,0,0,0,1000,0,0,0,0');
    }).catch(fail)
  }catch(e){fail(e)}
+ }
+ if(opt.get('app')==='eva')window.addEventListener('eva-life-visible',bootUnity,{once:true});
+ else bootUnity()
 })();
 </script>
 
@@ -6333,9 +6345,11 @@ const lifeController=(()=>{
    if(story)endStory();
    closeService(true);stopFun();standby();caption();removePlanets();
    skyDrag=null;skyTween=null;clearTimeout(hideHint);
-   setWeather(0,false);setWinter(false);
+   if(weather||wxImage||wxRestore)setWeather(0,false);
+   if(festive||winterWanted)setWinter(false);
    for(const layer of $('dayPhotos').querySelectorAll('.weatherLayer'))layer.remove();
-   changeSkin(0);
+   if(skin!==0)changeSkin(0);
+   else{++skinRequest;endSkinFade();window.Eva3D.reset();unloadGold()}
    if(scene!=='lounge')applyBackground('lounge',null,{period:noon});
    setModeClock('daily',noon);
    Object.assign(A,home,{vx:0,vy:0,gx:0,gy:0});
@@ -6645,11 +6659,12 @@ const evaHub=(()=>{
    if(restore&&trigger)focus(trigger);trigger=null
  }
  function open(on,initial=false){
+   clearTimeout(pending);pending=0;
    if(!loaded||on===evaHubOpen)return;
    if(on){
      if(mode!=='home'||editing)setMode('home');
      showPortraits(false);introOff();
-     catMovie.suspend();showSound();
+     pauseDesktop();endSkinFade();catMovie.stop();showSound();
      for(const el of hub.parentElement.children){
        if(el===hub||el===toggle||el.matches('.dock,#dockFull,#soundZone')||el.inert)continue;
        el.inert=true;suspended.push(el)
@@ -6665,7 +6680,13 @@ const evaHub=(()=>{
    clearTimeout(settle);
    document.body.classList.add('evaSwap');
    document.body.classList.toggle('evaOpen',on);
-   if(!on)settle=setTimeout(()=>document.body.classList.remove('evaSwap'),reduced?0:500);
+   if(!on){
+     resumeDesktop();
+     settle=setTimeout(()=>{
+       document.body.classList.remove('evaSwap');
+       window.dispatchEvent(new Event('eva-life-visible'))
+     },reduced?0:260)
+   }
    hub.inert=!on;hub.setAttribute('aria-hidden',String(!on));pressButton(toggle,on);
    toggle.title=on?'返回 Eva 生活空间':'打开 Eva 应用';
    $('soundZone').setAttribute('aria-label',on?'切换应用音效':'Eva 应声');
@@ -6705,7 +6726,21 @@ const evaHub=(()=>{
    }
    content.inert=true;screen.hidden=false;focus(type==='memory'?memo:$('hubClose'))
  }
- toggle.onclick=e=>{e.stopPropagation();open(!evaHubOpen)};
+ let pending=0,wanted=false,until=0;
+ function flush(){
+   pending=0;
+   if(wanted===evaHubOpen)return;
+   until=performance.now()+280;
+   open(wanted)
+ }
+ toggle.onclick=e=>{
+   e.stopPropagation();
+   wanted=pending?!wanted:!evaHubOpen;
+   clearTimeout(pending);pending=0;
+   if(wanted===evaHubOpen)return;
+   const wait=until-performance.now();
+   if(wait>0)pending=setTimeout(flush,wait);else flush()
+ };
  $('hubVoice').onclick=$('hubEffects').onclick=sound;
  $('hubBadge').src=center().firstElementChild.src;
  for(const f of friends)f.onclick=()=>{
@@ -6822,7 +6857,7 @@ function loop(ms){
      toast('动画已复位，可继续互动')
    }
  }finally{
-   if(!document.hidden)frameHandle=requestAnimationFrame(loop)
+   if(!document.hidden&&!evaHubOpen)frameHandle=requestAnimationFrame(loop)
  }
 }
 let lastTile=-1,side=1016,lastPaint=-1,slow=0,qualityFactor=1;
@@ -6846,7 +6881,7 @@ window.addEventListener('resize',resolution);
 function resumeDesktop(){
  if(!loaded)return;
  cancelAnimationFrame(frameHandle);
- if(document.hidden)return;
+ if(document.hidden||evaHubOpen)return;
  lastFrame=performance.now();spellcraft.resume();resolution();frameHandle=requestAnimationFrame(loop)
 }
 function pauseDesktop(){
@@ -6861,7 +6896,7 @@ document.addEventListener('visibilitychange',()=>document.hidden?pauseDesktop():
 let readyResolve;
 const ready=new Promise(res=>readyResolve=res);
 window.EvaStudio=Object.freeze({
- version:'6.1.19',life:lifeController,
+ version:'6.1.20',life:lifeController,
  ready,events,download,play:(id,opts={})=>{if(!Object.hasOwn(clips,id))throw Error('Unknown clip '+id);if(mode==='sheet')selectClip(id);else act(id,opts.loop??(id==='sleep'),!!opts.silent)},
  stop:()=>{tapRun=null;if(spellcraft.active)spellcraft.finish();if(mode==='sheet'){togglePlayer(false);return}cancel();pointer.seen=false;settlePlanets()},reset:()=>{lifeController.interrupt();reset();lastUse=clock-4.9},setBackground,setHome,setClock,setOrb,setFollow,changeSkin,
  setMode,setPeriod:selectLight,clips:()=>Object.entries(clips).map(([id,[name,duration,frames]])=>({id,name,duration,frames})),
@@ -6894,7 +6929,7 @@ head.onload=async()=>{
  }
 
  if(query.get('app')==='eva')evaHub.open(true,true);
- lastFrame=performance.now();frameHandle=requestAnimationFrame(loop);readyResolve(window.EvaStudio);
+ lastFrame=performance.now();if(!evaHubOpen)frameHandle=requestAnimationFrame(loop);readyResolve(window.EvaStudio);
  window.dispatchEvent(new Event('eva-ready'))
 };
 head.onerror=()=>toast('Eva 形象载入失败，请使用支持 WebP 的浏览器');
